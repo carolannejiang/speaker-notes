@@ -27,7 +27,10 @@
   #sendBtn { padding: 16px; font-weight: 700; border: 0; border-radius: 12px; background: var(--accent); color: #1a1400; }
   #sendBtn:disabled { opacity: 0.5; }
   #status { min-height: 1.4em; color: var(--dim); overflow-wrap: anywhere; }
-  #clearBtn { margin-top: auto; align-self: flex-start; background: none; border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; color: var(--dim); }
+  #clearBtn, #watchRow button { background: none; border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; color: var(--dim); }
+  #clearBtn { margin-top: auto; align-self: flex-start; }
+  #watchRow { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--dim); }
+  #watchRow button { color: var(--text); }
 
   /* Display view (laptop) */
   #display { height: 100%; display: flex; flex-direction: column; justify-content: center; gap: 4vh; padding: 4vw; overflow: hidden; }
@@ -42,6 +45,10 @@
   #qr svg { width: 100%; height: auto; border-radius: 8px; }
   #link { font-size: 1.4vw; overflow-wrap: anywhere; }
   #offline { position: fixed; left: 4vw; bottom: 3vh; color: var(--accent); font-size: 16px; }
+  #watch { position: fixed; right: 4vw; top: 3vh; display: flex; align-items: center; gap: 12px; }
+  #watchBtn { background: none; border: 0; padding: 4px 8px; font-size: 3vw; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--dim); }
+  #watchBtn.running { color: var(--text); }
+  #watchReset { background: none; border: 1px solid var(--line); border-radius: 10px; padding: 6px 12px; font-size: 14px; color: var(--dim); }
 </style>
 </head>
 <body>
@@ -52,6 +59,12 @@
   </form>
   <button id="sendBtn" form="form">Send</button>
   <div id="status" role="status"></div>
+  <div id="watchRow">
+    <span>Stopwatch</span>
+    <button type="button" data-watch="/start">Start</button>
+    <button type="button" data-watch="/pause">Pause</button>
+    <button type="button" data-watch="/reset">Reset</button>
+  </div>
   <button id="clearBtn" type="button">Clear all notes</button>
 </main>
 
@@ -66,6 +79,10 @@
   <div id="latest"></div>
   <div id="older"></div>
   <div id="offline" hidden>Reconnecting…</div>
+  <div id="watch">
+    <button id="watchReset" type="button" hidden>Reset</button>
+    <button id="watchBtn" type="button" title="Start or pause the stopwatch">0:00</button>
+  </div>
 </main>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
@@ -80,6 +97,7 @@
     mode = '';
     history.replaceState(null, '', '#' + room);
   }
+  addEventListener('hashchange', () => location.reload()); // a different link means a different room
   // Notes travel through ntfy.sh, a public relay; it keeps them for about 12 hours.
   const topic = 'https://ntfy.sh/speakernotes-' + room;
   const post = text => fetch(topic, { method: 'POST', body: text }).then(r => { if (!r.ok) throw 0; });
@@ -101,6 +119,18 @@
       $('sendBtn').disabled = false;
       $('text').focus();
     });
+
+    // Stopwatch buttons send a command the display acts on.
+    for (const b of document.querySelectorAll('[data-watch]')) {
+      b.onclick = async () => {
+        try {
+          await post(b.dataset.watch);
+          $('status').textContent = 'Stopwatch: ' + b.textContent.toLowerCase() + ' sent.';
+        } catch {
+          $('status').textContent = 'Stopwatch not updated. Check your connection.';
+        }
+      };
+    }
 
     // Clear: second tap confirms.
     let armed = false;
@@ -131,6 +161,24 @@
       $('qr').innerHTML = qr.createSvgTag({ scalable: true });
     }
 
+    // Stopwatch: driven from the phone, or click the time here to start or pause.
+    let elapsed = 0, startedAt = null;
+    const watch = {
+      '/start': at => { if (!startedAt) startedAt = at; },
+      '/pause': at => { if (startedAt) { elapsed += Math.max(0, at - startedAt); startedAt = null; } },
+      '/reset': () => { elapsed = 0; startedAt = null; },
+    };
+    function drawWatch() {
+      const s = Math.floor(Math.max(0, elapsed + (startedAt ? Date.now() - startedAt : 0)) / 1000);
+      const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+      $('watchBtn').textContent = (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0');
+      $('watchBtn').classList.toggle('running', !!startedAt);
+      $('watchReset').hidden = !!startedAt || !elapsed;
+    }
+    $('watchBtn').onclick = () => { watch[startedAt ? '/pause' : '/start'](Date.now()); drawWatch(); };
+    $('watchReset').onclick = () => { watch['/reset'](); drawWatch(); };
+    setInterval(drawWatch, 250);
+
     const notes = [];
     const seen = new Set();
     let lastId = null;
@@ -159,9 +207,15 @@
         if (seen.has(m.id)) return;
         seen.add(m.id);
         lastId = m.id;
+        const live = Date.now() / 1000 - m.time < 15;
+        if (Object.hasOwn(watch, m.message)) {
+          // Replayed after a reload: use the time the command was sent.
+          watch[m.message](live ? Date.now() : m.time * 1000);
+          return drawWatch();
+        }
         if (m.message === '/clear') notes.length = 0;
         else notes.push(String(m.message ?? ''));
-        render(Date.now() / 1000 - m.time < 15);
+        render(live);
       };
       es.onerror = () => {
         es.close();

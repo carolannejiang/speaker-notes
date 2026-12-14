@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speaker notes</title>
+<style>
+  :root {
+    --bg: #0b0c0f;
+    --panel: #181a20;
+    --line: #363a45;
+    --text: #f5f3ec;
+    --dim: #8d919c;
+    --accent: #ffc53d;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 18px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  [hidden] { display: none !important; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+  /* Send view (phone) */
+  #send { min-height: 100%; display: flex; flex-direction: column; gap: 12px; padding: 16px; max-width: 560px; margin: 0 auto; }
+  #text { width: 100%; height: 30vh; min-height: 120px; padding: 12px; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; resize: none; }
+  #sendBtn { padding: 16px; font-weight: 700; border: 0; border-radius: 12px; background: var(--accent); color: #1a1400; }
+  #sendBtn:disabled { opacity: 0.5; }
+  #status { min-height: 1.4em; color: var(--dim); overflow-wrap: anywhere; }
+  #clearBtn { margin-top: auto; align-self: flex-start; background: none; border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; color: var(--dim); }
+
+  /* Display view (laptop) */
+  #display { height: 100%; display: flex; flex-direction: column; justify-content: center; gap: 4vh; padding: 4vw; overflow: hidden; }
+  #latest { font-size: 7vw; font-weight: 700; line-height: 1.1; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #latest.flash { animation: flash 1.5s; }
+  @keyframes flash { from { color: var(--accent); } }
+  @media (prefers-reduced-motion: reduce) { #latest.flash { animation: none; } }
+  #older { display: flex; flex-direction: column; gap: 0.6em; font-size: 2.2vw; color: var(--dim); }
+  #older div { white-space: pre-wrap; overflow-wrap: anywhere; }
+  #join { display: flex; align-items: center; gap: 4vw; color: var(--dim); font-size: 2.4vw; }
+  #qr { flex: none; width: 24vw; max-width: 320px; line-height: 0; }
+  #qr svg { width: 100%; height: auto; border-radius: 8px; }
+  #link { font-size: 1.4vw; overflow-wrap: anywhere; }
+  #offline { position: fixed; left: 4vw; bottom: 3vh; color: var(--accent); font-size: 16px; }
+</style>
+</head>
+<body>
+
+<main id="send" hidden>
+  <form id="form">
+    <textarea id="text" aria-label="Note for the speaker" placeholder="Note for the speaker"></textarea>
+  </form>
+  <button id="sendBtn" form="form">Send</button>
+  <div id="status" role="status"></div>
+  <button id="clearBtn" type="button">Clear all notes</button>
+</main>
+
+<main id="display" hidden>
+  <div id="join">
+    <div id="qr"></div>
+    <div>
+      <div>Scan with your phone to send notes here.</div>
+      <div id="link"></div>
+    </div>
+  </div>
+  <div id="latest"></div>
+  <div id="older"></div>
+  <div id="offline" hidden>Reconnecting…</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<script>
+  const $ = id => document.getElementById(id);
+
+  // The address after # is "<room>" for the display and "<room>.send" for the phone.
+  // The room is a random secret: whoever has the link can read and send notes.
+  let [room, mode] = location.hash.slice(1).split('.');
+  if (!/^[a-z0-9]{16}$/.test(room)) {
+    room = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => (b % 36).toString(36)).join('');
+    mode = '';
+    history.replaceState(null, '', '#' + room);
+  }
+  // Notes travel through ntfy.sh, a public relay; it keeps them for about 12 hours.
+  const topic = 'https://ntfy.sh/speakernotes-' + room;
+  const post = text => fetch(topic, { method: 'POST', body: text }).then(r => { if (!r.ok) throw 0; });
+
+  if (mode === 'send') {
+    $('send').hidden = false;
+    $('form').addEventListener('submit', async e => {
+      e.preventDefault();
+      const text = $('text').value.trim().slice(0, 500);
+      if (!text) return;
+      $('sendBtn').disabled = true;
+      try {
+        await post(text);
+        $('status').textContent = 'Sent: ' + text;
+        $('text').value = '';
+      } catch {
+        $('status').textContent = 'Not sent. Check your connection and tap Send again.';
+      }
+      $('sendBtn').disabled = false;
+      $('text').focus();
+    });
+
+    // Clear: second tap confirms.
+    let armed = false;
+    $('clearBtn').onclick = async () => {
+      if (!armed) {
+        armed = true;
+        $('clearBtn').textContent = 'Tap again to clear';
+        setTimeout(() => { armed = false; $('clearBtn').textContent = 'Clear all notes'; }, 4000);
+        return;
+      }
+      armed = false;
+      $('clearBtn').textContent = 'Clear all notes';
+      try {
+        await post('/clear');
+        $('status').textContent = 'Cleared.';
+      } catch {
+        $('status').textContent = 'Couldn’t clear. Try again.';
+      }
+    };
+  } else {
+    $('display').hidden = false;
+    const sendUrl = location.href.split('#')[0] + '#' + room + '.send';
+    $('link').textContent = sendUrl;
+    if (window.qrcode) {
+      const qr = qrcode(0, 'M');
+      qr.addData(sendUrl);
+      qr.make();
+      $('qr').innerHTML = qr.createSvgTag({ scalable: true });
+    }
+
+    const notes = [];
+    const seen = new Set();
+    let lastId = null;
+
+    function render(flash) {
+      $('join').hidden = notes.length > 0;
+      $('latest').textContent = notes.at(-1) || '';
+      $('older').replaceChildren(...notes.slice(-4, -1).reverse().map(t => {
+        const el = document.createElement('div');
+        el.textContent = t;
+        return el;
+      }));
+      if (flash) {
+        $('latest').classList.remove('flash');
+        void $('latest').offsetWidth; // restart the animation
+        $('latest').classList.add('flash');
+      }
+    }
+
+    // On every (re)connect, ask for what was missed since the last note seen.
+    (function connect() {
+      const es = new EventSource(topic + '/sse?since=' + (lastId || '12h'));
+      es.onopen = () => { $('offline').hidden = true; };
+      es.onmessage = e => {
+        const m = JSON.parse(e.data);
+        if (seen.has(m.id)) return;
+        seen.add(m.id);
+        lastId = m.id;
+        if (m.message === '/clear') notes.length = 0;
+        else notes.push(String(m.message ?? ''));
+        render(Date.now() / 1000 - m.time < 15);
+      };
+      es.onerror = () => {
+        es.close();
+        $('offline').hidden = false;
+        setTimeout(connect, 2000);
+      };
+    })();
+  }
+</script>
+</body>
+</html>
